@@ -1,0 +1,14 @@
+# Build artifacts
+/out/
+/build/
+
+# Generated offset files (verified snapshots live under snapshots/)
+/offsets.h
+/offsets.json
+/offsets.py
+/offsets.cs
+/offsets.zig
+
+# Local logs / OS files
+*.log
+.DS_Store

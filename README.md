@@ -1,5 +1,9 @@
 # External Roblox Dumper
 
+> This fork is adapted to run Roblox Dumper v2.7 as a macOS guest under
+> Rosemary on Linux. See [README_ROSEMARY.md](README_ROSEMARY.md) for the
+> build, run instructions, and a verified 0.751 offset snapshot.
+
 ## What Is Roblox Dumper?
 
 Roblox Dumper is a tool that connects to a running Roblox game and automatically scans memory to find offsets for various classes and properties. It generates offset files in multiple formats that you can use in your own external/projects.
@@ -119,4 +123,3 @@ Pre-generated offset files are available in multiple formats:
 - JSON: [offsets.json](https://dumper.jonah.cool/offsets.json)
 
 View the guide here - [Link](https://dumper.jonah.cool/)
-

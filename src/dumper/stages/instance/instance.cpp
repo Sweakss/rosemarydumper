@@ -5,7 +5,10 @@
 #include "process/memory/memory.h"
 #include "process/rtti/rtti.h"
 #include "roblox/offsets.h"
+#include <algorithm>
+#include <optional>
 #include <spdlog/spdlog.h>
+#include <utility>
 
 namespace dumper::stages::instance {
 
@@ -55,6 +58,56 @@ namespace dumper::stages::instance {
             }
         }
 
+        return std::nullopt;
+    }
+
+    static auto find_children_offsets_structural(uintptr_t instance, size_t parent_offset)
+        -> std::optional<std::pair<size_t, size_t>> {
+        const size_t end_candidates[] = {0x8, 0x0, 0x10, 0x18};
+
+        for (size_t start_field = 0; start_field < 0x200; start_field += 0x8) {
+            if (start_field == parent_offset)
+                continue;
+
+            auto container = process::Memory::read<uintptr_t>(instance + start_field);
+            if (!container || *container < 0x10000)
+                continue;
+
+            auto begin = process::Memory::read<uintptr_t>(*container);
+            if (!begin || *begin < 0x10000)
+                continue;
+
+            for (size_t end_field : end_candidates) {
+                auto end = process::Memory::read<uintptr_t>(*container + end_field);
+                if (!end || *end <= *begin)
+                    continue;
+
+                size_t bytes = *end - *begin;
+                if (bytes > 0x400000 || bytes % 0x10 != 0)
+                    continue;
+
+                size_t count = bytes / 0x10;
+                if (count == 0 || count > 8192)
+                    continue;
+
+                size_t checks = std::min<size_t>(count, 3);
+                size_t parent_matches = 0;
+                bool valid = true;
+                for (size_t i = 0; i < checks; i++) {
+                    auto child = process::Memory::read<uintptr_t>(*begin + i * 0x10);
+                    if (!child || *child < 0x10000) {
+                        valid = false;
+                        break;
+                    }
+                    if (process::Memory::read<uintptr_t>(*child + parent_offset) == instance)
+                        ++parent_matches;
+                }
+
+                if (!valid || parent_matches == 0)
+                    continue;
+                return std::make_pair(start_field, end_field);
+            }
+        }
         return std::nullopt;
     }
 
@@ -206,15 +259,16 @@ namespace dumper::stages::instance {
 
         dumper::g_dumper.add_offset("Instance", "Parent", *parent);
 
-        const auto workspace_info = control::client::g_client.get_workspace_information();
-
-        if (!workspace_info) {
-            spdlog::error("Failed to receive Workspace information via control server.");
-            return false;
+        std::optional<std::pair<size_t, size_t>> children;
+        if (auto workspace_info = control::client::g_client.get_workspace_information()) {
+            children =
+                find_children_offsets(*workspace_addr, workspace_info->children_count, *parent);
         }
-
-        const auto children =
-            find_children_offsets(*workspace_addr, workspace_info->children_count, *parent);
+        if (!children) {
+            spdlog::warn("Control workspace information unavailable; using structural children "
+                         "discovery.");
+            children = find_children_offsets_structural(*workspace_addr, *parent);
+        }
 
         if (!children) {
             spdlog::error("Failed to find Children offsets");
@@ -234,16 +288,17 @@ namespace dumper::stages::instance {
         dumper::g_workspace = roblox::Instance(*workspace_addr);
 
         const auto attributes = dumper::g_workspace->find_first_child("Attributes");
-        if (!attributes->is_valid()) {
-            spdlog::error("Failed to find 'Attributes' Part in Workspace");
-            return false;
+        if (!attributes || !attributes->is_valid()) {
+            spdlog::warn("Failed to find the 'Attributes' Part in Workspace; "
+                         "continuing without Instance attribute offsets.");
+            return true;
         }
 
         const auto attr = find_attribute_offsets(attributes->get_address(), "TestString",
                                                  "HelloWorld", "TestString2", "HelloWorld2");
         if (!attr) {
-            spdlog::error("Failed to find Attribute offsets");
-            return false;
+            spdlog::warn("Failed to find Instance attribute offsets; continuing.");
+            return true;
         }
 
         dumper::g_dumper.add_offset("Instance", "AttributeContainer", std::get<0>(*attr));

@@ -3,7 +3,14 @@
 #include "process/process.h"
 #include "process/rtti/rtti.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <utility>
+#include <vector>
 #include <spdlog/spdlog.h>
 
 namespace process::helpers {
@@ -27,24 +34,106 @@ namespace process::helpers {
         auto [section_start, section_size] = *section;
         auto module_base = process::g_process.get_module_base();
 
-        for (size_t offset = 0; offset < section_size; offset += alignment) {
-            auto potential_ptr = process::Memory::read<uintptr_t>(section_start + offset);
-            if (!potential_ptr || *potential_ptr < 0x10000) {
-                continue;
+        // Only an object in writable memory can be a runtime singleton such as
+        // VisualEngine or DataModel. Filtering out pointers into code/read-only
+        // pages cuts the RTTI checks dramatically under Rosemary.
+        std::vector<std::pair<uintptr_t, uintptr_t>> writable_ranges;
+#ifdef ROSEMARY_GUEST
+        {
+            const auto maps_path =
+                "/Volumes/Host/proc/" + std::to_string(process::g_process.get_pid()) + "/maps";
+            std::ifstream maps(maps_path);
+            std::string line;
+            while (std::getline(maps, line)) {
+                unsigned long long start = 0, end = 0;
+                char perms[5] = {};
+                if (std::sscanf(line.c_str(), "%llx-%llx %4s", &start, &end, perms) != 3)
+                    continue;
+                if (perms[0] == 'r' && perms[1] == 'w')
+                    writable_ranges.emplace_back(static_cast<uintptr_t>(start),
+                                                 static_cast<uintptr_t>(end));
             }
+            std::sort(writable_ranges.begin(), writable_ranges.end());
+            if (!writable_ranges.empty())
+                spdlog::info("Target filter: {} writable regions from {}", writable_ranges.size(),
+                             maps_path);
+        }
+#endif
 
-            auto rtti = process::Rtti::scan_rtti(*potential_ptr);
-            if (!rtti) {
-                continue;
-            }
+        auto target_is_writable = [&](uintptr_t address) -> bool {
+            if (writable_ranges.empty())
+                return true;
+            const auto it = std::upper_bound(
+                writable_ranges.begin(), writable_ranges.end(), address,
+                [](uintptr_t value, const std::pair<uintptr_t, uintptr_t>& range) {
+                    return value < range.first;
+                });
+            if (it == writable_ranges.begin())
+                return false;
+            const auto& range = *std::prev(it);
+            return address >= range.first && address < range.second;
+        };
+
+        spdlog::info("Scanning {} ({} bytes) for RTTI pointers...", section_name, section_size);
+        const auto scan_started = std::chrono::steady_clock::now();
+        Memory::begin_cached_scan();
+
+        size_t candidate_attempts = 0;
+        auto inspect_candidate = [&](size_t offset, uintptr_t potential_ptr) {
+            if (potential_ptr < 0x10000 || !target_is_writable(potential_ptr))
+                return;
+
+            ++candidate_attempts;
+            auto rtti = process::Rtti::scan_rtti(potential_ptr);
+            if (!rtti)
+                return;
 
             for (const auto& class_name : class_names) {
                 if (rtti->name == class_name) {
-                    size_t final_offset = (section_start + offset) - module_base;
+                    const size_t final_offset = (section_start + offset) - module_base;
                     all_matches[class_name].push_back(final_offset);
                 }
             }
+        };
+
+        // Reading the whole section in one operation avoids millions of
+        // one-qword remote reads. Under Rosemary this is backed by a direct
+        // host /proc/<pid>/mem pread.
+        constexpr size_t kMaxBulkSectionSize = 64 * 1024 * 1024;
+        std::vector<uint8_t> section_data;
+        const auto bulk_started = std::chrono::steady_clock::now();
+        if (section_size > 0 && section_size <= kMaxBulkSectionSize) {
+            section_data = Memory::read_bytes(section_start, section_size);
         }
+        const auto bulk_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - bulk_started);
+        spdlog::info("Section read: {} bytes in {} ms", section_data.size(), bulk_ms.count());
+
+        if (section_data.size() == section_size) {
+            for (size_t offset = 0;
+                 offset + sizeof(uintptr_t) <= section_data.size(); offset += alignment) {
+                uintptr_t potential_ptr = 0;
+                std::memcpy(&potential_ptr, section_data.data() + offset, sizeof(potential_ptr));
+                inspect_candidate(offset, potential_ptr);
+            }
+        } else {
+            for (size_t offset = 0; offset < section_size; offset += alignment) {
+                auto potential_ptr = Memory::read<uintptr_t>(section_start + offset);
+                if (!potential_ptr)
+                    continue;
+                inspect_candidate(offset, *potential_ptr);
+            }
+        }
+
+        Memory::end_cached_scan();
+        const auto scan_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - scan_started);
+        const auto cache_stats = Memory::cached_scan_stats();
+        spdlog::info(
+            "RTTI pointer scan finished in {} ms (candidates={}, pages hit={} read={} fail={}, host ok={} fail={}, mach={})",
+            scan_elapsed.count(), candidate_attempts, cache_stats.page_hits,
+            cache_stats.page_reads, cache_stats.page_failures, cache_stats.host_reads,
+            cache_stats.host_failures, cache_stats.mach_reads);
 
         for (const auto& class_name : class_names) {
             auto& matches = all_matches[class_name];

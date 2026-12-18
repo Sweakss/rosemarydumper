@@ -58,12 +58,6 @@ FetchContent_Declare(
 )
 
 FetchContent_Declare(
-    cpr
-    GIT_REPOSITORY https://github.com/libcpr/cpr.git
-    GIT_TAG 1.10.5
-)
-
-FetchContent_Declare(
     httplib
     GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
     GIT_TAG v0.15.3
@@ -94,9 +88,9 @@ if(APPLE)
 endif()
 
 if(APPLE)
-    FetchContent_MakeAvailable(spdlog glm cpr httplib json zydis capstone)
+    FetchContent_MakeAvailable(spdlog glm httplib json zydis capstone)
 else()
-    FetchContent_MakeAvailable(spdlog glm cpr httplib json zydis)
+    FetchContent_MakeAvailable(spdlog glm httplib json zydis)
 endif()
 
 include_directories(src src/dumper ${PROJECT_BINARY_DIR})
@@ -105,12 +99,18 @@ file(GLOB_RECURSE SOURCES "src/*.cpp" "src/*.cxx" "src/*.cc")
 
 add_executable(roblox-dumper ${SOURCES})
 target_compile_definitions(roblox-dumper PRIVATE FMT_USE_CONSTEVAL=0)
-target_link_libraries(roblox-dumper PRIVATE spdlog::spdlog glm::glm cpr::cpr httplib::httplib
+target_link_libraries(roblox-dumper PRIVATE spdlog::spdlog glm::glm httplib::httplib
                                               nlohmann_json::nlohmann_json Zydis)
 
 if(MSVC)
     set_property(TARGET roblox-dumper PROPERTY MSVC_RUNTIME_LIBRARY
                                                "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+if(CMAKE_CROSSCOMPILING)
+    # This build runs as a guest under Rosemary. Rosemary does not provide the
+    # CoreGraphics window-list / CSR symbols used by a native macOS build.
+    target_compile_definitions(roblox-dumper PRIVATE ROSEMARY_GUEST=1)
 endif()
 
 if(APPLE)
@@ -120,10 +120,12 @@ if(APPLE)
         PRIVATE "-framework ApplicationServices" "-framework CoreGraphics"
                 "-framework CoreFoundation")
 
-    add_custom_command(
-        TARGET roblox-dumper
-        POST_BUILD
-        COMMAND codesign -s - --entitlements "${PROJECT_SOURCE_DIR}/entitlements.plist"
-                --force "$<TARGET_FILE:roblox-dumper>"
-        COMMENT "Ad-hoc signing roblox-dumper with debugger entitlements")
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_custom_command(
+            TARGET roblox-dumper
+            POST_BUILD
+            COMMAND codesign -s - --entitlements "${PROJECT_SOURCE_DIR}/entitlements.plist"
+                    --force "$<TARGET_FILE:roblox-dumper>"
+            COMMENT "Ad-hoc signing roblox-dumper with debugger entitlements")
+    endif()
 endif()

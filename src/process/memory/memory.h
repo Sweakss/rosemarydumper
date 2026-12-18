@@ -27,6 +27,22 @@ namespace process {
         static auto scan_string(const std::string& target, std::string_view section = "")
             -> std::vector<uintptr_t>;
 
+        // Temporary 4 KiB page cache for the current thread, used around large
+        // RTTI scans. The Rosemary guest still has to issue one host read per
+        // page, so this avoids repeating those reads for every candidate.
+        static auto begin_cached_scan() -> void;
+        static auto end_cached_scan() -> void;
+
+        struct cached_scan_stats_t {
+            size_t page_hits = 0;
+            size_t page_reads = 0;
+            size_t page_failures = 0;
+            size_t host_reads = 0;
+            size_t host_failures = 0;
+            size_t mach_reads = 0;
+        };
+        static auto cached_scan_stats() -> cached_scan_stats_t;
+
       private:
         static auto read_raw(uintptr_t address, void* buffer, size_t size) -> bool;
         static auto write_raw(uintptr_t address, const void* buffer, size_t size) -> bool;

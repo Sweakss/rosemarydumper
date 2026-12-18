@@ -7,12 +7,14 @@
 #include "process/process.h"
 #include "process/rtti/rtti.h"
 #include "spdlog/spdlog.h"
+#include <optional>
+#include <string>
 
 namespace dumper::stages::data_model {
 
     static auto dump_real_data_model() -> bool {
         const auto fake_data_model = process::Memory::read<uintptr_t>(
-            g_visual_engine + 
+            g_visual_engine +
             *dumper::g_dumper.get_offset("VisualEngine", "FakeDataModel"));
 
         if (!fake_data_model) {
@@ -54,35 +56,58 @@ namespace dumper::stages::data_model {
             return false;
         }
 
-        FIND_AND_ADD_OFFSET(dumper::g_data_model_addr, DataModel, int64_t, PlaceId, data->place_id,
-                            0x1000, 0x8);
-        FIND_AND_ADD_OFFSET(dumper::g_data_model_addr, DataModel, int64_t, GameId, data->game_id,
-                            0x1000, 0x8);
-        FIND_AND_ADD_OFFSET(dumper::g_data_model_addr, DataModel, int64_t, CreatorId,
-                            data->creator_id, 0x1000, 0x8);
+        auto add_optional_i64 = [&](const char* name, int64_t value) {
+            const auto offset = process::helpers::find_offset<int64_t>(
+                dumper::g_data_model_addr, value, 0x1000, 0x8);
+            if (!offset) {
+                spdlog::warn("Failed to find DataModel.{}; continuing.", name);
+                return;
+            }
+            dumper::g_dumper.add_offset("DataModel", name, *offset);
+        };
+        add_optional_i64("PlaceId", data->place_id);
+        add_optional_i64("GameId", data->game_id);
+        add_optional_i64("CreatorId", data->creator_id);
 
-        const auto job_id = process::helpers::find_string_offset(dumper::g_data_model_addr,
-                                                                 data->job_id, 0x1000, 8);
-
+        std::optional<size_t> job_id;
+        if (!data->job_id.empty()) {
+            job_id = process::helpers::find_string_offset(dumper::g_data_model_addr, data->job_id,
+                                                          0x1000, 8);
+            if (!job_id)
+                job_id = process::helpers::find_string_offset(dumper::g_data_model_addr,
+                                                              data->job_id, 0x1000, 8, 256, true);
+            if (!job_id)
+                job_id = process::helpers::find_sso_string_offset(dumper::g_data_model_addr,
+                                                                  data->job_id, 0x1000, 8,
+                                                                  false);
+            if (!job_id)
+                job_id = process::helpers::find_sso_string_offset(dumper::g_data_model_addr,
+                                                                  data->job_id, 0x1000, 8, true);
+        }
         if (!job_id) {
-            spdlog::error("Failed to get JobId from DataModel");
-            return false;
+            const std::string pattern =
+                R"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
+            job_id = process::helpers::find_string_by_regex(dumper::g_data_model_addr, pattern,
+                                                            0x400, 8, 64, false);
+            if (!job_id)
+                job_id = process::helpers::find_string_by_regex(dumper::g_data_model_addr, pattern,
+                                                                0x400, 8, 64, true);
         }
 
-        dumper::g_dumper.add_offset("DataModel", "JobId", *job_id);
+        if (job_id)
+            dumper::g_dumper.add_offset("DataModel", "JobId", *job_id);
+        else
+            spdlog::warn("Failed to get JobId from DataModel; continuing.");
 
-        FIND_AND_ADD_OFFSET(dumper::g_data_model_addr, DataModel, uint32_t, GameLoaded, 31, 0x1000,
-                            0x4);
-
+        // The current client has no GameLoaded state field. Do not gate the
+        // rest of the dump on it.
         const auto ip_address = process::helpers::find_string_by_regex(
-            dumper::g_data_model_addr, R"(\d+\.\d+\.\d+\.\d+\|\d+)", 0x800, 0x8);
+            dumper::g_data_model_addr, R"(\d+\.\d+\.\d+\.\d+\|\d+)", 0x800, 8, 256, true);
 
-        if (!ip_address) {
-            spdlog::error("Failed to get ServerIp from DataModel");
-            return false;
-        }
-
-        dumper::g_dumper.add_offset("DataModel", "ServerIP", *ip_address);
+        if (ip_address)
+            dumper::g_dumper.add_offset("DataModel", "ServerIP", *ip_address);
+        else
+            spdlog::warn("Failed to get ServerIP from DataModel; continuing.");
 
         const auto workspace_offset =
             process::Rtti::find(dumper::g_data_model_addr, "Workspace@RBX");

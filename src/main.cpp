@@ -63,14 +63,14 @@ auto main() -> int {
     spdlog::info("Control server started on port 8080");
     spdlog::info("Setup order:");
     spdlog::info("  1. Keep this terminal running (dumper must stay up on port 8080)");
-    spdlog::info("  2. In another terminal: ./cloudflare_tunnel.sh");
+    spdlog::info("  2. In another terminal: ./cloudflare_tunnel_linux.sh");
     spdlog::info("  3. Join the Roblox Dumper game and paste the tunnel URL");
     spdlog::info("Waiting up to 120s for the game to connect via tunnel...\n");
 
     if (!control::g_control.wait_for_client_poll(120000)) {
         spdlog::error("No game connection detected. The tunnel cannot reach port 8080 unless "
                       "this dumper is running.");
-        spdlog::error("Start ./run_dumper.sh FIRST, then cloudflare_tunnel.sh, then paste the "
+        spdlog::error("Start ./run_rosemary_dumper.sh FIRST, then cloudflare_tunnel_linux.sh, then paste the "
                       "URL in-game.");
         report_fatal_error(title, "Game did not connect within 120 seconds. See log for setup "
                                   "order.");

@@ -156,7 +156,10 @@ namespace process::helpers {
                 auto y = Memory::read<float>(addresses[i] + offset + 4);
                 auto z = Memory::read<float>(addresses[i] + offset + 8);
 
-                if (!x || !y || !z || std::abs(*x - expected.x) > tolerance ||
+                if (!x || !y || !z || !std::isfinite(*x) || !std::isfinite(*y) ||
+                    !std::isfinite(*z) || !std::isfinite(expected.x) ||
+                    !std::isfinite(expected.y) || !std::isfinite(expected.z) ||
+                    std::abs(*x - expected.x) > tolerance ||
                     std::abs(*y - expected.y) > tolerance ||
                     std::abs(*z - expected.z) > tolerance) {
                     all_match = false;

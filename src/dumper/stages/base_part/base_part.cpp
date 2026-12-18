@@ -73,38 +73,41 @@ namespace dumper::stages::base_part {
 
     static auto find_primitive_flags_offset(const std::vector<PartData>& parts)
         -> std::optional<size_t> {
-        for (size_t offset = 0; offset < 0x300; offset += 0x1) {
-            bool all_match = true;
-            bool found_variation = false;
+        size_t best_score = 0;
+        size_t best_offset = 0;
+        bool best_varied = false;
+        std::vector<uint8_t> best_values;
 
+        for (size_t offset = 0; offset < 0x300; offset += 0x1) {
+            size_t score = 0;
             std::vector<uint8_t> flag_values;
+            bool readable = true;
 
             for (const auto& part : parts) {
                 auto flags = process::Memory::read<uint8_t>(part.primitive_address + offset);
 
                 if (!flags) {
-                    all_match = false;
+                    readable = false;
                     break;
                 }
 
                 flag_values.push_back(*flags);
 
-                bool is_anchored = (*flags & 0x2) != 0;
-                bool is_can_collide = (*flags & 0x8) != 0;
-                bool is_can_touch = (*flags & 0x10) != 0;
+                // 0.751 moved these flags; older builds used 0x2/0x8/0x10.
+                bool is_anchored = (*flags & 0x1) != 0;
+                bool is_can_collide = (*flags & 0x2) != 0;
+                bool is_can_touch = (*flags & 0x4) != 0;
 
-                if (is_anchored != part.props.anchored ||
-                    is_can_collide != part.props.can_collide ||
-                    is_can_touch != part.props.can_touch) {
-                    all_match = false;
-                    break;
-                }
+                score += (is_anchored == part.props.anchored) ? 1 : 0;
+                score += (is_can_collide == part.props.can_collide) ? 1 : 0;
+                score += (is_can_touch == part.props.can_touch) ? 1 : 0;
             }
 
-            if (!all_match) {
+            if (!readable) {
                 continue;
             }
 
+            bool found_variation = false;
             for (size_t i = 1; i < flag_values.size(); i++) {
                 if (flag_values[i] != flag_values[0]) {
                     found_variation = true;
@@ -112,9 +115,22 @@ namespace dumper::stages::base_part {
                 }
             }
 
-            if (all_match && found_variation) {
+            if (score > best_score || (score == best_score && found_variation && !best_varied)) {
+                best_score = score;
+                best_offset = offset;
+                best_varied = found_variation;
+                best_values = flag_values;
+            }
+
+            if (score == parts.size() * 3 && found_variation) {
                 return offset;
             }
+        }
+
+        spdlog::warn("Best PrimitiveFlags candidate: offset=0x{:X} score={}/{} varied={}",
+                     best_offset, best_score, parts.size() * 3, best_varied);
+        for (size_t i = 0; i < parts.size() && i < best_values.size(); i++) {
+            spdlog::warn("  {} at candidate = 0x{:02X}", parts[i].name, best_values[i]);
         }
 
         return std::nullopt;
@@ -155,10 +171,9 @@ namespace dumper::stages::base_part {
             return false;
         }
         dumper::g_dumper.add_offset("Primitive", "PrimitiveFlags", *flags_offset);
-        dumper::g_dumper.add_offset("PrimitiveFlags", "Anchored", 0x2);
-        dumper::g_dumper.add_offset("PrimitiveFlags", "CanCollide", 0x8);
-        dumper::g_dumper.add_offset("PrimitiveFlags", "CanTouch", 0x10);
-        dumper::g_dumper.add_offset("PrimitiveFlags", "CanQuery", 0x20);
+        dumper::g_dumper.add_offset("PrimitiveFlags", "Anchored", 0x1);
+        dumper::g_dumper.add_offset("PrimitiveFlags", "CanCollide", 0x2);
+        dumper::g_dumper.add_offset("PrimitiveFlags", "CanTouch", 0x4);
 
         const auto position_offset =
             process::helpers::find_vec3_offset_multi<glm::vec3>(primitive_addrs, [&](size_t i) {

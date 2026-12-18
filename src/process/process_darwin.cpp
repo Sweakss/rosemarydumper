@@ -11,8 +11,11 @@
 #include <mach/mach_error.h>
 #include <mach/mach_vm.h>
 #include <cerrno>
+#include <filesystem>
+#include <fstream>
 #include <regex>
 #include <spdlog/spdlog.h>
+#include <string>
 #include <sys/ptrace.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -159,6 +162,13 @@ namespace process {
         return 1.0f;
     }
 
+#ifdef ROSEMARY_GUEST
+    auto Process::get_window_dimensions() const -> std::optional<glm::vec2> {
+        // Rosemary does not implement CGWindowListCopyWindowInfo. The VisualEngine
+        // stage falls back to the viewport size reported by the Dumper game.
+        return std::nullopt;
+    }
+#else
     auto Process::get_window_dimensions() const -> std::optional<glm::vec2> {
         CFArrayRef window_list =
             CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
@@ -216,6 +226,7 @@ namespace process {
         return result;
     }
 
+#endif
     auto Process::get_target_arch() const -> target_arch {
         if (!m_module_base) {
             return target_arch::unknown;
@@ -237,18 +248,52 @@ namespace process {
         return target_arch::unknown;
     }
 
-    auto Process::get_version() const -> std::optional<std::string> {
-        char pathbuf[PROC_PIDPATHINFO_MAXSIZE]{};
-        if (proc_pidpath(m_pid, pathbuf, sizeof(pathbuf)) <= 0) {
+    static auto version_from_plist(const std::string& plist_path)
+        -> std::optional<std::string> {
+        std::ifstream file(plist_path);
+        if (!file) {
             return std::nullopt;
         }
 
-        std::string path(pathbuf);
-        std::regex version_regex(R"(version-[a-f0-9]{16})");
-        std::smatch match;
+        std::string line;
+        bool next_is_value = false;
+        while (std::getline(file, line)) {
+            if (!next_is_value) {
+                if (line.find("CFBundleShortVersionString") != std::string::npos)
+                    next_is_value = true;
+                continue;
+            }
 
-        if (std::regex_search(path, match, version_regex)) {
-            return match.str();
+            const auto begin = line.find("<string>");
+            const auto end = line.find("</string>");
+            if (begin != std::string::npos && end != std::string::npos && end > begin + 8)
+                return line.substr(begin + 8, end - (begin + 8));
+            next_is_value = false;
+        }
+
+        return std::nullopt;
+    }
+
+    auto Process::get_version() const -> std::optional<std::string> {
+        char pathbuf[PROC_PIDPATHINFO_MAXSIZE]{};
+        if (proc_pidpath(m_pid, pathbuf, sizeof(pathbuf)) > 0) {
+            const std::filesystem::path executable(pathbuf);
+            const auto plist = executable.parent_path().parent_path() / "Info.plist";
+            if (auto version = version_from_plist(plist.string())) {
+                return version;
+            }
+
+            std::string path(pathbuf);
+            std::regex version_regex(R"(version-[a-f0-9]{16})");
+            std::smatch match;
+            if (std::regex_search(path, match, version_regex)) {
+                return match.str();
+            }
+        }
+
+        if (auto version = version_from_plist(
+                "/Applications/Roblox.app/Contents/Info.plist")) {
+            return version;
         }
 
         return std::nullopt;

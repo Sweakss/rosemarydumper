@@ -91,7 +91,7 @@ Waiting up to 120s for the game to connect via tunnel...
 ./cloudflare_tunnel.sh
 ```
 
-Copy the `https://....trycloudflare.com` URL from the tunnel output. The script refuses to start if nothing is listening on port 8080.
+Copy the URL from the tunnel output. The script refuses to start if nothing is listening on port 8080.
 
 **In Roblox**
 
@@ -112,14 +112,3 @@ The dumper writes `offsets.h`, `offsets.json`, `offsets.py`, and `offsets.cs` in
 | Dumper exits before game connects | Paste the tunnel URL in the Dumper game within 120 seconds of starting `run_dumper.sh`. |
 | Tunnel shows QUIC warnings | Normal on some networks. cloudflared falls back to HTTP/2 automatically. |
 | Port 8080 already in use | Quit whatever is bound to 8080, then restart the dumper. |
-
-## Offset Files
-
-Pre-generated offset files are available in multiple formats:
-
-- C++ Header: [offsets.h](https://dumper.jonah.cool/offsets.h)
-- Python: [offsets.py](https://dumper.jonah.cool/offsets.py)
-- C#: [offsets.cs](https://dumper.jonah.cool/offsets.cs)
-- JSON: [offsets.json](https://dumper.jonah.cool/offsets.json)
-
-View the guide here - [Link](https://dumper.jonah.cool/)
